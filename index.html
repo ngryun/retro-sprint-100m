@@ -42,14 +42,17 @@ const sad = () => [392,330,262].forEach((f,i)=>beep(f,.22,'triangle',.08,i*.18))
 
 // ---------- state ----------
 let state = 'title', t0 = 0, stateT = 0, msg = '', goAt = 0;
-let runners = [], raceT = 0, best = parseFloat(localStorage.getItem('retroSprintBest') || '0') || 0;
+let runners = [], popups = [], raceT = 0, best = parseFloat(localStorage.getItem('retroSprintBest') || '0') || 0;
 let results = [], newRecord = false, shake = 0, lastPress = 0;
 const crowd = Array.from({length: 260}, (_, i) => ({x: (i * 37) % 1400, y: 36 + (i * 13) % 34,
   c: ['#ee4266','#ffd23f','#3bceac','#f4f1de','#3a86ff','#ff9f1c'][i % 6]}));
 
 function reset() {
   runners = LANE_Y.map((y, i) => ({lane: i, x: 0, v: 0, you: i === 3, color: COLORS[i], name: NAMES[i],
-    vmax: 9.3 + Math.random() * 1.5, acc: 4.2 + Math.random() * 1.2, finishT: null, phase: 0}));
+    vmax: 9.3 + Math.random() * 1.5, acc: 4.2 + Math.random() * 1.2, finishT: null, phase: 0,
+    boost: 0, slow: 0, superB: false,
+    items: Array.from({length: 4}, (_, k) => ({x: 14 + k * 21 + Math.random() * 9, taken: false}))}));
+  popups = [];
   raceT = 0; results = []; newRecord = false;
 }
 function setState(s) { state = s; stateT = performance.now(); }
@@ -66,7 +69,7 @@ function press() {
   if (state === 'false' && now - stateT > 900) { reset(); startCountdown(); return; }
   if (state === 'result' && now - stateT > 900) { reset(); startCountdown(); return; }
   if (state === 'run' && me.finishT === null) {
-    me.v = Math.min(12.5, me.v + .55); beep(220 + me.v * 25, .03, 'square', .02);
+    me.v = Math.min(me.boost > 0 ? 16 : 12.5, me.v + (me.slow > 0 ? .22 : .55)); beep(220 + me.v * 25, .03, 'square', .02);
   }
 }
 function startCountdown() {
@@ -88,9 +91,14 @@ function update(dt) {
   raceT += dt;
   for (const r of runners) {
     if (r.finishT === null) {
-      if (r.you) r.v = Math.max(0, r.v - (.9 + r.v * .45) * dt);          // drag: mash to keep speed
-      else {
-        const target = r.vmax * (.94 + .06 * Math.sin(raceT * 2 + r.lane * 3));
+      r.boost = Math.max(0, r.boost - dt); r.slow = Math.max(0, r.slow - dt);
+      for (const it of r.items) if (!it.taken && Math.abs(r.x - it.x) < .6) { it.taken = true; mushroom(r); }
+      if (r.you) {
+        r.v = Math.max(0, r.v - (.9 + r.v * .45) * dt);                    // drag: mash to keep speed
+        if (r.boost > 0) r.v = Math.max(r.v, r.superB ? 15 : 13);
+      } else {
+        const mult = r.boost > 0 ? (r.superB ? 1.5 : 1.35) : r.slow > 0 ? .55 : 1;
+        const target = r.vmax * mult * (.94 + .06 * Math.sin(raceT * 2 + r.lane * 3));
         r.v += Math.sign(target - r.v) * Math.min(Math.abs(target - r.v), r.acc * dt);
       }
       r.x += r.v * dt;
@@ -103,6 +111,16 @@ function update(dt) {
     const allDone = runners.every(r => r.finishT !== null);
     if (allDone || raceT - me.finishT > 2.5 || me.v < .1 && raceT - me.finishT > 1.2) finishRace();
   }
+}
+// mystery mushroom: luck decides! 62% boost, 12% super, 26% poison
+function mushroom(r) {
+  const roll = Math.random();
+  let label, col;
+  if (roll < .12) { r.boost = 3.5; r.superB = true; r.slow = 0; label = 'SUPER!!'; col = PAL.gold; if (r.you) [523,659,784,1047,1319].forEach((f,i)=>beep(f,.1,'square',.07,i*.05)); }
+  else if (roll < .74) { r.boost = 2.2; r.superB = false; r.slow = 0; label = 'BOOST!'; col = PAL.cyan; if (r.you) [440,660,880].forEach((f,i)=>beep(f,.1,'square',.07,i*.06)); }
+  else { r.slow = 1.6; r.boost = 0; r.v *= .4; label = 'POISON...'; col = '#b388ff'; if (r.you) [300,220,150].forEach((f,i)=>beep(f,.15,'sawtooth',.07,i*.08)); }
+  popups.push({x: r.x, lane: r.lane, t: 1.1, label, col});
+  if (r.you) shake = .15;
 }
 function finishRace() {
   const me = runners[3];
@@ -119,6 +137,15 @@ function text(s, x, y, size = 8, c = PAL.txt, align = 'center') {
   g.font = `bold ${size}px "Courier New",monospace`; g.textAlign = align; g.textBaseline = 'top';
   g.fillStyle = '#000'; g.fillText(s, Math.round(x) + 1, Math.round(y) + 1);
   g.fillStyle = c; g.fillText(s, Math.round(x), Math.round(y));
+}
+function shroom(sx, fy) {
+  if (sx < -12 || sx > W + 12) return;
+  const b = Math.round(Math.sin(performance.now() / 200 + sx) * 1);
+  fy += b;
+  R('#0005', sx + 1, fy + 1 - b, 8, 1);
+  R('#f4f1de', sx + 3, fy - 4, 3, 4);                                  // stem
+  R('#ee4266', sx + 1, fy - 8, 7, 4); R('#ee4266', sx + 2, fy - 9, 5, 1);   // cap
+  R('#fff', sx + 2, fy - 8, 2, 2); R('#fff', sx + 6, fy - 7, 1, 2); R('#fff', sx + 4, fy - 9, 1, 1);
 }
 function runner(r, cam) {
   const sx = r.x * PPM - cam + 40, fy = LANE_Y[r.lane];
@@ -167,7 +194,14 @@ function draw() {
     for (let y = 103; y < 175; y += 4) for (let k = 0; k < 2; k++) R((y / 4 + k) % 2 ? '#111' : PAL.line, x + k * 4, y, 4, 4);
     R(PAL.red, x - 2, 70, 12, 8); text('FINISH', x + 4, 62, 7, PAL.gold);
   }
-  for (const r of runners) runner(r, cam);
+  for (const r of runners) {
+    for (const it of r.items) if (!it.taken) shroom(it.x * PPM - cam + 40, LANE_Y[r.lane]);
+    runner(r, cam);
+    if (r.boost > 0 && state === 'run')                                   // speed lines / glow
+      for (let i = 0; i < 4; i++) R(r.superB ? PAL.gold : PAL.cyan, r.x * PPM - cam + 40 - 6 - i * 7 - (performance.now() / 20 + i * 5) % 6, LANE_Y[r.lane] - 3 - i * 3, 6, 1);
+  }
+  for (const p of popups) { p.t -= 1 / 60; text(p.label, p.x * PPM - cam + 45, LANE_Y[p.lane] - 36 - (1.1 - p.t) * 12, 8, p.col); }
+  popups = popups.filter(p => p.t > 0);
   g.restore();
   hud(me);
   overlay();
