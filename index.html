@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>RETRO SPRINT 100M</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0b1a;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center;font-family:monospace}
+  #wrap{position:relative;width:min(100vw,calc(100vh*16/9));aspect-ratio:16/9;box-shadow:0 0 40px #000a}
+  canvas{width:100%;height:100%;image-rendering:pixelated;display:block;background:#000;touch-action:manipulation}
+  #wrap::after{content:"";position:absolute;inset:0;pointer-events:none;
+    background:repeating-linear-gradient(0deg,rgba(0,0,0,.18) 0 1px,transparent 1px 3px);
+    box-shadow:inset 0 0 80px rgba(0,0,0,.55)}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="320" height="180"></canvas></div>
+<script>
+(() => {
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const W = 320, H = 180, PPM = 24, FINISH = 100;
+const PAL = {sky:'#2b2d6e',sky2:'#5b3a8e',track:'#c8553d',trackD:'#a8432f',line:'#f4f1de',grass:'#2f8f4e',grassD:'#256f3c',
+  skin:'#ffcc99',txt:'#f4f1de',gold:'#ffd23f',red:'#ee4266',cyan:'#3bceac'};
+const LANE_Y = [112, 130, 148, 166];           // foot y per lane (back -> front)
+const COLORS = ['#3a86ff','#8338ec','#06d6a0','#ee4266'];
+const NAMES  = ['BLU','PUR','GRN','YOU'];
+
+// ---------- audio ----------
+let ac = null;
+function beep(f, d = .08, type = 'square', vol = .06, when = 0) {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    const t = ac.currentTime + when, o = ac.createOscillator(), v = ac.createGain();
+    o.type = type; o.frequency.value = f;
+    v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.0001, t + d);
+    o.connect(v).connect(ac.destination); o.start(t); o.stop(t + d);
+  } catch (e) {}
+}
+const fanfare = () => [523,659,784,1047].forEach((f,i)=>beep(f,.18,'square',.07,i*.13));
+const sad = () => [392,330,262].forEach((f,i)=>beep(f,.22,'triangle',.08,i*.18));
+
+// ---------- state ----------
+let state = 'title', t0 = 0, stateT = 0, msg = '', goAt = 0;
+let runners = [], raceT = 0, best = parseFloat(localStorage.getItem('retroSprintBest') || '0') || 0;
+let results = [], newRecord = false, shake = 0, lastPress = 0;
+const crowd = Array.from({length: 260}, (_, i) => ({x: (i * 37) % 1400, y: 36 + (i * 13) % 34,
+  c: ['#ee4266','#ffd23f','#3bceac','#f4f1de','#3a86ff','#ff9f1c'][i % 6]}));
+
+function reset() {
+  runners = LANE_Y.map((y, i) => ({lane: i, x: 0, v: 0, you: i === 3, color: COLORS[i], name: NAMES[i],
+    vmax: 9.3 + Math.random() * 1.5, acc: 4.2 + Math.random() * 1.2, finishT: null, phase: 0}));
+  raceT = 0; results = []; newRecord = false;
+}
+function setState(s) { state = s; stateT = performance.now(); }
+
+function press() {
+  const now = performance.now();
+  if (now - lastPress < 25) return; lastPress = now;
+  const me = runners[3];
+  if (state === 'title') { reset(); startCountdown(); return; }
+  if (state === 'marks' || state === 'set') {      // false start
+    msg = 'FALSE START!'; beep(160, .4, 'sawtooth', .08); sad();
+    setState('false'); return;
+  }
+  if (state === 'false' && now - stateT > 900) { reset(); startCountdown(); return; }
+  if (state === 'result' && now - stateT > 900) { reset(); startCountdown(); return; }
+  if (state === 'run' && me.finishT === null) {
+    me.v = Math.min(12.5, me.v + .55); beep(220 + me.v * 25, .03, 'square', .02);
+  }
+}
+function startCountdown() {
+  setState('marks'); msg = 'ON YOUR MARKS'; beep(330, .25);
+  goAt = performance.now() + 1500 + 1100 + Math.random() * 1200;
+}
+
+addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) press(); }
+});
+cv.addEventListener('pointerdown', e => { e.preventDefault(); press(); });
+
+// ---------- update ----------
+function update(dt) {
+  const now = performance.now();
+  if (state === 'marks' && now - stateT > 1500) { setState('set'); msg = 'SET'; beep(330, .25); }
+  if (state === 'set' && now >= goAt) { setState('run'); msg = 'GO!'; beep(880, .5, 'square', .09); }
+  if (state !== 'run') return;
+  raceT += dt;
+  for (const r of runners) {
+    if (r.finishT === null) {
+      if (r.you) r.v = Math.max(0, r.v - (.9 + r.v * .45) * dt);          // drag: mash to keep speed
+      else {
+        const target = r.vmax * (.94 + .06 * Math.sin(raceT * 2 + r.lane * 3));
+        r.v += Math.sign(target - r.v) * Math.min(Math.abs(target - r.v), r.acc * dt);
+      }
+      r.x += r.v * dt;
+      if (r.x >= FINISH) { r.finishT = raceT - (r.x - FINISH) / Math.max(r.v, .1); if (r.you) { fanfare(); shake = .25; } }
+    } else { r.v = Math.max(0, r.v - 4 * dt); r.x += r.v * dt; }
+    r.phase += r.v * dt * 1.9;
+  }
+  const me = runners[3];
+  if (me.finishT !== null) {
+    const allDone = runners.every(r => r.finishT !== null);
+    if (allDone || raceT - me.finishT > 2.5 || me.v < .1 && raceT - me.finishT > 1.2) finishRace();
+  }
+}
+function finishRace() {
+  const me = runners[3];
+  results = runners.map(r => ({name: r.name, you: r.you, t: r.finishT ?? 99 - r.x / 100}))
+                   .sort((a, b) => a.t - b.t);
+  if (!best || me.finishT < best) { best = me.finishT; localStorage.setItem('retroSprintBest', best); newRecord = true; }
+  setState('result');
+  if (results[0].you) fanfare(); else sad();
+}
+
+// ---------- drawing ----------
+const R = (c, x, y, w, h) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); };
+function text(s, x, y, size = 8, c = PAL.txt, align = 'center') {
+  g.font = `bold ${size}px "Courier New",monospace`; g.textAlign = align; g.textBaseline = 'top';
+  g.fillStyle = '#000'; g.fillText(s, Math.round(x) + 1, Math.round(y) + 1);
+  g.fillStyle = c; g.fillText(s, Math.round(x), Math.round(y));
+}
+function runner(r, cam) {
+  const sx = r.x * PPM - cam + 40, fy = LANE_Y[r.lane];
+  if (sx < -20 || sx > W + 20) return;
+  const moving = r.v > .2 || state === 'run';
+  const s = moving ? Math.sin(r.phase) : 0, lean = Math.min(2, r.v / 6);
+  R('#0005', sx - 1, fy - 1, 12, 2);                                   // shadow
+  // back leg / back arm
+  R('#ffe0bd', sx + 4 - s * 3, fy - 6, 2, 3); R('#ffe0bd', sx + 4 - s * 4, fy - 3, 2, 3);
+  R(PAL.skin, sx + 2 - s * 2 + lean, fy - 11, 2, 4);
+  // body
+  R(r.color, sx + 2 + lean, fy - 12, 6, 6);
+  R('#222', sx + 2 + lean, fy - 7, 6, 2);                              // shorts
+  // front leg
+  R(PAL.skin, sx + 4 + s * 3, fy - 5, 2, 3); R(PAL.skin, sx + 4 + s * 4 + (s > 0 ? 1 : 0), fy - 3, 2, 3);
+  // arm front
+  R(PAL.skin, sx + 5 + s * 2 + lean, fy - 11, 2, 4);
+  // head
+  R(PAL.skin, sx + 3 + lean, fy - 17, 4, 4); R('#3b2314', sx + 3 + lean, fy - 17, 4, 2);
+  if (r.you) { R(PAL.gold, sx + 3 + lean, fy - 22 + Math.round(Math.sin(performance.now() / 150)), 4, 3); }
+}
+function draw() {
+  const me = runners[3] || {x: 0, v: 0};
+  const cam = Math.max(-10, Math.min((FINISH + 8) * PPM - W + 40, me.x * PPM - 60));
+  let ox = 0, oy = 0; if (shake > 0) { ox = (Math.random() - .5) * 4; oy = (Math.random() - .5) * 4; }
+  g.save(); g.translate(ox, oy);
+  // sky + stadium
+  R(PAL.sky, 0, 0, W, 30); R(PAL.sky2, 0, 30, W, 44);
+  for (const p of crowd) { const x = ((p.x - cam * .4) % 1400 + 1400) % 1400 - 40; if (x < W) R(p.c, x, p.y, 2, 2); }
+  R('#1a1a3a', 0, 70, W, 6);
+  for (let i = 0; i < 8; i++) { const x = ((i * 70 - cam * .2) % 560 + 560) % 560 - 60; R('#ffe9a8', x, 12, 6, 3); R('#ffe9a8', x + 2, 15, 2, 8); }
+  // grass strip + track
+  R(PAL.grass, 0, 76, W, 26); for (let x = -((cam | 0) % 16); x < W; x += 16) R(PAL.grassD, x, 76, 8, 26);
+  R(PAL.track, 0, 102, W, 78);
+  for (let i = 0; i < 5; i++) R(PAL.line, 0, 103 + i * 18 - (i ? 0 : 1), W, 1);
+  for (let i = 0; i < 5; i++) R(PAL.trackD, 0, 104 + i * 18, W, 1);
+  // distance markers
+  for (let m = 0; m <= FINISH; m += 10) {
+    const x = m * PPM - cam + 40; if (x < -20 || x > W + 20) continue;
+    R(PAL.line, x, 92, 1, 10); if (m && m < FINISH) text(m + '', x, 82, 7, PAL.line);
+  }
+  // start + finish line
+  let x = 40 - cam; R(PAL.line, x, 103, 2, 72);
+  x = FINISH * PPM - cam + 40;
+  if (x > -10 && x < W + 10) {
+    for (let y = 103; y < 175; y += 4) for (let k = 0; k < 2; k++) R((y / 4 + k) % 2 ? '#111' : PAL.line, x + k * 4, y, 4, 4);
+    R(PAL.red, x - 2, 70, 12, 8); text('FINISH', x + 4, 62, 7, PAL.gold);
+  }
+  for (const r of runners) runner(r, cam);
+  g.restore();
+  hud(me);
+  overlay();
+}
+function hud(me) {
+  R('#000a', 0, 0, W, 11);
+  const t = state === 'run' ? raceT : (state === 'result' ? runners[3].finishT ?? raceT : 0);
+  text('TIME ' + t.toFixed(2), 4, 2, 8, PAL.gold, 'left');
+  text(Math.min(FINISH, me.x).toFixed(0).padStart(3, ' ') + 'M', W / 2, 2, 8, PAL.txt);
+  text('BEST ' + (best ? best.toFixed(2) : '--.--'), W - 4, 2, 8, PAL.cyan, 'right');
+  // speed gauge
+  R('#000a', 4, 14, 62, 9); R('#333', 6, 16, 58, 5);
+  const p = Math.min(1, me.v / 12.5); R(p > .75 ? PAL.red : p > .4 ? PAL.gold : PAL.cyan, 6, 16, Math.round(58 * p), 5);
+  text('SPD', 70, 14, 7, PAL.txt, 'left');
+}
+function overlay() {
+  const blink = Math.floor(performance.now() / 450) % 2;
+  if (state === 'title') {
+    R('#000b', 0, 0, W, H);
+    text('RETRO SPRINT', W / 2, 40, 26, PAL.gold); text('100M', W / 2, 70, 26, PAL.red);
+    text('SPACE BAR 연타 = 달리기!', W / 2, 108, 10, PAL.txt);
+    text('MASH THE SPACE BAR TO RUN', W / 2, 122, 8, PAL.cyan);
+    if (blink) text('PRESS SPACE TO START', W / 2, 146, 9, PAL.gold);
+    if (best) text('BEST ' + best.toFixed(2) + 's', W / 2, 162, 8, PAL.txt);
+  } else if (state === 'marks' || state === 'set') {
+    text(msg, W / 2, 56, 16, PAL.gold);
+  } else if (state === 'run' && raceT < 1) {
+    text('GO!', W / 2, 50, 24, PAL.red); if (runners[3].v < 1) text('MASH SPACE!', W / 2, 78, 10, PAL.txt);
+  } else if (state === 'false') {
+    R('#000a', 0, 50, W, 70); text('FALSE START!', W / 2, 62, 18, PAL.red);
+    text('신호 전에 누르면 안 돼요', W / 2, 90, 9, PAL.txt);
+    if (blink) text('PRESS SPACE TO RETRY', W / 2, 104, 8, PAL.gold);
+  } else if (state === 'result') {
+    R('#000c', 60, 14, 200, 152); R(PAL.gold, 60, 14, 200, 1); R(PAL.gold, 60, 165, 200, 1);
+    const first = results[0].you;
+    text(first ? '1ST PLACE!' : 'RESULTS', W / 2, 20, 14, first ? PAL.gold : PAL.txt);
+    results.forEach((r, i) => {
+      const c = r.you ? PAL.gold : PAL.txt;
+      text(`${i + 1}. ${r.name}`, 84, 46 + i * 15, 9, c, 'left');
+      text(r.t < 90 ? r.t.toFixed(2) + 's' : 'DNF', 236, 46 + i * 15, 9, c, 'right');
+    });
+    if (newRecord) text('★ NEW RECORD ★', W / 2, 112, 10, PAL.red);
+    else text('BEST ' + best.toFixed(2) + 's', W / 2, 112, 8, PAL.cyan);
+    if (blink) text('PRESS SPACE TO RACE AGAIN', W / 2, 142, 8, PAL.gold);
+  }
+}
+
+// ---------- loop ----------
+reset();
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  shake = Math.max(0, shake - dt);
+  update(dt); draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
